@@ -37,10 +37,11 @@ MO_HINH = ["khong_attention",
            "nala_bottleneck", "nala_skip",
            "loglinear_bottleneck", "loglinear_skip",
            "multipole_bottleneck", "multipole_skip"]
-SEEDS = [42]            # nên thêm 43, 44 sau khi xong seed 42 để báo cáo trung bình ± độ lệch chuẩn
+SEEDS = [42, 43, 44]    # xong cả 7 mô hình ở seed 42 rồi mới sang 43, 44; dừng lúc nào cũng có bảng dùng được
 
 IMG, BATCH, EPOCHS, PATIENCE, LR = 320, 16, 100, 15, 1e-4        # dùng chung cho mọi mô hình, đừng đổi giữa chừng
-LUU_TRONG_SO = True     # khoảng 200 MB mỗi mô hình; Drive gần đầy thì đặt False
+LUU_TRONG_SO = True     # khoảng 180 MB mỗi lần train (21 lần: khoảng 4 GB); Drive gần đầy thì đặt False
+TU_TAT = True           # chạy xong hết, không lỗi thì tự ngắt máy Colab để khỏi tốn unit
 ''')
 md('## 2. Kiểm tra GPU, thư viện và file dữ liệu')
 co('''
@@ -117,6 +118,9 @@ for f in ["2_so_voi_khong_attention", "2b_bottleneck_so_voi_skip", "3_theo_nhom"
     except pd.errors.EmptyDataError:
         print("\\n" + f + ": chưa đủ mô hình để so sánh")
 drive.flush_and_unmount(); print("Đã ghi hết lên Drive. Gửi lại file gui_claude.zip.")
+if TU_TAT and not loi:
+    from google.colab import runtime
+    runtime.unassign()
 ''')
 for i, c in enumerate(C):
     c['id'] = f'cell-{i:02d}'

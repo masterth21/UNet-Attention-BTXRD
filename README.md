@@ -23,7 +23,7 @@ Notebook đã chứa toàn bộ code nên không cần clone repo. Bị ngắt t
 
 ## Cấu hình chung
 
-Ảnh 320×320, batch 16, Adam 1e-4 (clipnorm 1.0), tối đa 100 epoch, dừng sớm sau 15 epoch, seed 42. Augmentation: lật ngang, lật dọc, đổi sáng nhẹ. Loss: cross-entropy có trọng số + Dice có trọng số (nền 0,1; lành 0,4; ác 1,0).
+Ảnh 320×320, batch 16, Adam 1e-4 (clipnorm 1.0), tối đa 100 epoch, dừng sớm sau 15 epoch, seed 42, 43, 44. Augmentation: lật ngang, lật dọc, đổi sáng nhẹ. Loss: cross-entropy có trọng số + Dice có trọng số (nền 0,1; lành 0,4; ác 1,0).
 
 ## Nguồn code
 
