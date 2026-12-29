@@ -1,19 +1,54 @@
 """Gộp mọi run đã xong thành bảng số liệu cho bài báo.
-Cách dùng: python tong_hop.py <thư mục kết quả>"""
+Cách dùng: python tong_hop.py <thư mục kết quả> <thư mục .npy của du_lieu.py>
+
+Bảng chính dùng đúng định nghĩa của bảng kết quả bài RGF:
+  F1, Precision, Recall, IoU: gộp TP/FP/FN của cả hai lớp u, đoán đúng loại mới tính TP
+  HD95 (trung vị) và ASSD (trung bình): vùng u nhị phân, trên các ảnh mô hình có khoanh
+  BF1: F1 của viền, dung sai 2 pixel, trung bình trên mọi ảnh (bỏ sót tính 0)
+"""
 import glob, json, os, sys, zipfile
+import cv2
 import numpy as np
 import pandas as pd
-from scipy import stats
+from scipy import ndimage, stats
 
-goc = sys.argv[1]
+goc, data = sys.argv[1], sys.argv[2]
 ra = f"{goc}/bang_so_lieu"; os.makedirs(ra, exist_ok=True)
 THU_TU = ["khong_attention", "nala_bottleneck", "nala_skip", "loglinear_bottleneck", "loglinear_skip",
           "multipole_bottleneck", "multipole_skip"]
+TEN = json.load(open(f"{data}/ten_anh.json"))["test"]
+GT = np.load(f"{data}/Y_test.npy")
+if not os.path.exists(f"{goc}/nhan_test.npz"):
+    np.savez_compressed(f"{goc}/nhan_test.npz", y=GT, ten=np.array(TEN))
+CHEO = ndimage.generate_binary_structure(2, 1)
+
+def vien(m):
+    return m & ~ndimage.binary_erosion(m, CHEO)
+
+def hinh_hoc(d):
+    """ASSD và BF1 từng ảnh, tính từ mask đã lưu (tính một lần rồi lưu lại)."""
+    f = f"{d}/hinh_hoc.csv"
+    if not os.path.exists(f):
+        kq = []
+        with zipfile.ZipFile(f"{d}/mask_test.zip") as z:
+            for ten, y in zip(TEN, GT):
+                g, p = y > 0, cv2.imdecode(np.frombuffer(z.read(f"{ten}.png"), np.uint8), 0) > 0
+                assd, bf1 = np.nan, 0.0
+                if p.any():
+                    vg, vp = vien(g), vien(p)
+                    d1 = ndimage.distance_transform_edt(~vg)[vp]; d2 = ndimage.distance_transform_edt(~vp)[vg]
+                    assd = (d1.sum() + d2.sum()) / (len(d1) + len(d2))
+                    a, b = (d1 <= 2).mean(), (d2 <= 2).mean()
+                    bf1 = 2 * a * b / (a + b) if a + b else 0.0
+                kq.append((ten, assd, bf1))
+        pd.DataFrame(kq, columns=["image", "assd", "bf1"]).to_csv(f, index=False)
+    return pd.read_csv(f).set_index("image")
+
 CH, D = {}, {}
 for f in sorted(glob.glob(f"{goc}/runs/*/XONG")):
     d = os.path.dirname(f); c = json.load(open(f"{d}/cau_hinh.json"))
     CH[c["ten"], c["seed"]] = c
-    D[c["ten"], c["seed"]] = pd.read_csv(f"{d}/test_per_image.csv").set_index("image")
+    D[c["ten"], c["seed"]] = pd.read_csv(f"{d}/test_per_image.csv").set_index("image").join(hinh_hoc(d))
 if not D:
     sys.exit("Chưa có run nào xong.")
 ten_co = [t for t in THU_TU if any(k[0] == t for k in D)]
@@ -37,21 +72,36 @@ for t in ten_co:
     for (n, s), x in D.items():
         if n != t: continue
         l, a, m = macro(x); g, p, i = x.gt_px.sum(), x.pred_px.sum(), x.giao_px.sum(); co = x[x.pred_px > 0]
+        tp = x.giao_lanh.sum() + x.giao_ac.sum()
+        fp, fn = x.pred_lanh.sum() + x.pred_ac.sum() - tp, x.gt_lanh.sum() + x.gt_ac.sum() - tp
         b1.append({"mo_hinh": n, "seed": s, "trieu_tham_so": CH[n, s]["trieu_tham_so"],
                    "dice_lanh": l, "dice_ac": a, "dice_macro": m,
+                   "f1": 2 * tp / (2 * tp + fp + fn), "precision": tp / max(tp + fp, 1), "recall": tp / (tp + fn), "iou": tp / (tp + fp + fn),
+                   "bf1": x.bf1.mean(), "assd": x.assd.mean(), "bo_sot_%": 100 * (x.pred_px == 0).mean(),
                    "dice_u_tung_anh": x.dice_u.mean(), "dice_u_trung_vi": x.dice_u.median(),
-                   "iou_u_gop": i / (g + p - i), "precision_gop": i / max(p, 1), "recall_gop": i / g,
+                   "iou_vung_u": i / (g + p - i), "precision_vung_u": i / max(p, 1), "recall_vung_u": i / g,
                    "hd95_trung_binh": x.hd95.mean(), "hd95_trung_vi": x.hd95.median(), "so_anh_tinh_hd95": int(x.hd95.notna().sum()),
                    "bo_sot": int((x.pred_px == 0).sum()), "so_anh": len(x),
                    "dung_loai_khi_phat_hien": float((co.pred_class == co.gt_class).mean()),
                    "epoch_tot_nhat": CH[n, s]["epoch_tot_nhat"], "val_dice_macro": CH[n, s]["val_dice_macro"],
                    "phut_train": CH[n, s]["phut_train"]})
 b1 = pd.DataFrame(b1)
-so = ["dice_lanh", "dice_ac", "dice_macro", "dice_u_tung_anh", "iou_u_gop", "precision_gop", "recall_gop",
-      "hd95_trung_binh", "bo_sot"]
+so = ["dice_lanh", "dice_ac", "dice_macro", "f1", "precision", "recall", "iou", "bf1", "hd95_trung_vi", "assd", "bo_sot_%",
+      "dice_u_tung_anh"]
 b1tb = b1.groupby("mo_hinh")[so].agg(["mean", "std"]).reindex(ten_co)
 b1tb.columns = ["_".join(c) for c in b1tb.columns]
 b1tb.insert(0, "so_seed", b1.groupby("mo_hinh").size().reindex(ten_co)); b1tb = b1tb.reset_index()
+
+# Bảng chính của bài báo: cùng cột với bảng RGF, trung bình ± độ lệch chuẩn giữa các seed
+COT_BB = [("Dice B", "dice_lanh", 3), ("Dice M", "dice_ac", 3), ("Dice mac.", "dice_macro", 3), ("F1", "f1", 3), ("Prec.", "precision", 3),
+          ("Rec.", "recall", 3), ("IoU", "iou", 3), ("BF1", "bf1", 3), ("HD95", "hd95_trung_vi", 1), ("ASSD", "assd", 1), ("Miss (%)", "bo_sot_%", 1)]
+bb = []
+for t in ten_co:
+    x = b1[b1.mo_hinh == t]; r = {"Mô hình": t, "Số seed": len(x)}
+    for nhan, c, n in COT_BB:
+        r[nhan] = f"{x[c].mean():.{n}f}" + (f" ± {x[c].std():.{n}f}" if len(x) > 1 else "")
+    r["Par. (M)"] = f"{x.trieu_tham_so.iloc[0]:.2f}"; bb.append(r)
+bb = pd.DataFrame(bb)
 
 # Bảng 2: kiểm định theo cặp trên cùng ảnh test. Chỉ so các seed mà cả hai mô hình đều có
 rng = np.random.default_rng(0); idx = rng.integers(0, len(anh), (2000, len(anh)))
@@ -112,7 +162,7 @@ for t in ten_co:
                    "ti_le_bo_sot": float((y.pred_px == 0).mean())})
 b3 = pd.DataFrame(b3)
 
-bang = {"1_ket_qua_tung_run": b1, "1b_trung_binh_seed": b1tb, "2_so_voi_khong_attention": b2,
+bang = {"0_bang_bai_bao": bb, "1_ket_qua_tung_run": b1, "1b_trung_binh_seed": b1tb, "2_so_voi_khong_attention": b2,
         "2b_bottleneck_so_voi_skip": b2b, "3_theo_nhom": b3}
 with pd.ExcelWriter(f"{ra}/so_lieu_bai_bao.xlsx") as w:
     for k, v in bang.items():
@@ -121,10 +171,10 @@ with pd.ExcelWriter(f"{ra}/so_lieu_bai_bao.xlsx") as w:
         for i, c in enumerate(v.columns):
             w.sheets[k].column_dimensions[w.sheets[k].cell(1, i + 1).column_letter].width = max(12, len(str(c)) + 2)
 with zipfile.ZipFile(f"{goc}/gui_claude.zip", "w", zipfile.ZIP_DEFLATED) as z:
-    for f in glob.glob(f"{ra}/*") + [f for f in glob.glob(f"{goc}/runs/*/*") if not f.endswith(".h5")]:
+    for f in glob.glob(f"{ra}/*") + [f"{goc}/nhan_test.npz"] + [f for f in glob.glob(f"{goc}/runs/*/*") if not f.endswith(".h5")]:
         z.write(f, os.path.relpath(f, goc))
 pd.set_option("display.width", 200); pd.set_option("display.max_columns", 30)
-print(b1[["mo_hinh", "seed", "dice_lanh", "dice_ac", "dice_macro", "dice_u_tung_anh", "hd95_trung_binh", "bo_sot", "so_anh"]].round(4).to_string(index=False))
+print(bb.to_string(index=False))
 thieu = [t for t in THU_TU if t not in ten_co]
 print("\nCòn thiếu:", ", ".join(thieu) if thieu else "không, đủ 7 mô hình")
 print("Đã lưu:", f"{ra}/so_lieu_bai_bao.xlsx", "và", f"{goc}/gui_claude.zip")

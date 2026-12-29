@@ -104,14 +104,14 @@ for s in SEEDS:
         print(f"\\n===== {t}, seed {s} =====")
         !cd /content/tools && python train_eval.py --ten {t} --seed {s} --data {DATA} --ra {KET_QUA}/runs/{t}_s{s} --epochs {EPOCHS} --batch {BATCH} --lr {LR} --patience {PATIENCE} --luu_trong_so {int(LUU_TRONG_SO)} 2>&1 | grep --line-buffered -v -E "^(I0000|W0000|E0000|WARNING: All log)"
         if xong(t, s):
-            !python /content/tools/tong_hop.py {KET_QUA} > /dev/null
+            !python /content/tools/tong_hop.py {KET_QUA} {DATA} > /dev/null
         else:
             loi.append(f"{t}_s{s}")
 print("\\nLỖI, cần chạy lại:" if loi else "\\nXong toàn bộ.", *loi)
 ''')
 md('## 7. Bảng số liệu cho bài báo')
 co('''
-!python /content/tools/tong_hop.py {KET_QUA}
+!python /content/tools/tong_hop.py {KET_QUA} {DATA}
 for f in ["2_so_voi_khong_attention", "2b_bottleneck_so_voi_skip", "3_theo_nhom"]:
     try:
         x = pd.read_csv(f"{KET_QUA}/bang_so_lieu/{f}.csv"); print("\\n" + f); display(x.round(4))
