@@ -11,7 +11,7 @@ md('''
 
 **Cách chạy:** Runtime → Change runtime type → chọn GPU, rồi **Runtime → Run all**. Khi Colab hỏi quyền vào Drive thì bấm cho phép.
 
-Bị ngắt giữa chừng thì cứ Run all lại: mô hình nào xong rồi sẽ được bỏ qua, mô hình đang dở sẽ train lại từ đầu.
+Bị ngắt giữa chừng thì cứ Run all lại: mô hình nào xong rồi sẽ được bỏ qua, mô hình đang dở sẽ train lại từ đầu. Đã train xong hết thì Run all chỉ tính lại bảng số liệu, để CPU cũng được.
 
 | Mô hình | Attention | Vị trí |
 |---|---|---|
@@ -48,7 +48,9 @@ co('''
 import os, glob, subprocess
 gpu = subprocess.run("nvidia-smi --query-gpu=name,memory.total --format=csv,noheader", shell=True, capture_output=True, text=True).stdout.strip()
 print("GPU:", gpu or "KHÔNG CÓ")
-assert gpu, "Chưa bật GPU: Runtime → Change runtime type → chọn GPU, rồi Run all lại"
+con_thieu = [f"{t}_s{s}" for s in SEEDS for t in MO_HINH if not os.path.exists(f"{KET_QUA}/runs/{t}_s{s}/XONG")]
+assert gpu or not con_thieu, "Chưa bật GPU: Runtime → Change runtime type → chọn GPU, rồi Run all lại"
+if not con_thieu: print("Mọi mô hình đã train xong, chỉ tính lại bảng số liệu (không cần GPU)")
 !python -c "import tensorflow as tf, keras, scipy, openpyxl, cv2; print('TensorFlow', tf.__version__, '| Keras', keras.__version__)" 2>/dev/null || pip install -q tensorflow scipy openpyxl opencv-python-headless
 
 if not os.path.exists(DATA_ZIP):
@@ -109,10 +111,10 @@ for s in SEEDS:
             loi.append(f"{t}_s{s}")
 print("\\nLỖI, cần chạy lại:" if loi else "\\nXong toàn bộ.", *loi)
 ''')
-md('## 7. Bảng số liệu cho bài báo')
+md('## 7. Bảng số liệu cho bài báo\n\nCác chỉ số được tính sau khi bỏ mọi vùng dự đoán nhỏ hơn 5 điểm ảnh, xem chú thích đầu file `tong_hop.py`.')
 co('''
 !python /content/tools/tong_hop.py {KET_QUA} {DATA}
-for f in ["2_so_voi_khong_attention", "2b_bottleneck_so_voi_skip", "3_theo_nhom"]:
+for f in ["2_so_voi_khong_attention", "2c_bo_seed_thap_nhat", "2b_skip_so_voi_bottleneck", "3_theo_nhom", "4_loai_u"]:
     try:
         x = pd.read_csv(f"{KET_QUA}/bang_so_lieu/{f}.csv"); print("\\n" + f); display(x.round(4))
     except pd.errors.EmptyDataError:

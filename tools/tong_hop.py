@@ -1,7 +1,12 @@
 """Gộp mọi run đã xong thành bảng số liệu cho bài báo.
 Cách dùng: python tong_hop.py <thư mục kết quả> <thư mục .npy của du_lieu.py>
 
-Bảng chính dùng đúng định nghĩa của bảng kết quả bài RGF:
+Trước khi chấm, mọi vùng dự đoán nhỏ hơn PX_MIN = 5 điểm ảnh (liên thông 8) bị bỏ, như nhau cho mọi mô hình.
+Lý do: 12 trong 21 mô hình gán nhãn u cho vài điểm ảnh lẻ ở đúng góc ảnh trên gần hết tập test, làm tỷ lệ bỏ sót
+gần bằng 0 và HD95, ASSD tăng giả tạo. Bước này chấm lại từ mask_test.zip nên không phải train lại;
+test_per_image.csv của từng run vẫn là điểm trước khi lọc.
+
+Định nghĩa các chỉ số:
   F1, Precision, Recall, IoU: gộp TP/FP/FN của cả hai lớp u, đoán đúng loại mới tính TP
   HD95 (trung vị) và ASSD (trung bình): vùng u nhị phân, trên các ảnh mô hình có khoanh
   BF1: F1 của viền, dung sai 2 pixel, trung bình trên mọi ảnh (bỏ sót tính 0)
@@ -25,30 +30,46 @@ CHEO = ndimage.generate_binary_structure(2, 1)
 def vien(m):
     return m & ~ndimage.binary_erosion(m, CHEO)
 
-def hinh_hoc(d):
-    """ASSD và BF1 từng ảnh, tính từ mask đã lưu (tính một lần rồi lưu lại)."""
-    f = f"{d}/hinh_hoc.csv"
+PX_MIN = 5
+
+def bo_vun(p):
+    """Bỏ các vùng dự đoán (gộp lành và ác, liên thông 8) có ít hơn PX_MIN điểm ảnh."""
+    nh, n = ndimage.label(p > 0, np.ones((3, 3)))
+    return np.where((np.bincount(nh.ravel()) < PX_MIN)[nh], 0, p) if n else p
+
+def cham(d):
+    """Điểm từng ảnh sau khi lọc, tính từ mask đã lưu (tính một lần rồi lưu lại)."""
+    f = f"{d}/test_per_image_loc{PX_MIN}px.csv"
     if not os.path.exists(f):
         kq = []
         with zipfile.ZipFile(f"{d}/mask_test.zip") as z:
             for ten, y in zip(TEN, GT):
-                g, p = y > 0, cv2.imdecode(np.frombuffer(z.read(f"{ten}.png"), np.uint8), 0) > 0
-                assd, bf1 = np.nan, 0.0
+                m = cv2.imdecode(np.frombuffer(z.read(f"{ten}.png"), np.uint8), 0)
+                m = bo_vun((m == 128) * np.uint8(1) + (m == 255) * np.uint8(2)); g, p = y > 0, m > 0
+                r = {"image": ten, "gt_class": int(np.bincount(y[g], minlength=3)[1:].argmax() + 1),
+                     "pred_class": int(np.bincount(m[p], minlength=3)[1:].argmax() + 1) if p.any() else 0,
+                     "gt_px": int(g.sum()), "pred_px": int(p.sum()), "giao_px": int((g & p).sum())}
+                r["dice_u"] = 2 * r["giao_px"] / (r["gt_px"] + r["pred_px"])
+                r.update({"hd95": np.nan, "assd": np.nan, "bf1": 0.0})
                 if p.any():
                     vg, vp = vien(g), vien(p)
                     d1 = ndimage.distance_transform_edt(~vg)[vp]; d2 = ndimage.distance_transform_edt(~vp)[vg]
-                    assd = (d1.sum() + d2.sum()) / (len(d1) + len(d2))
+                    r["hd95"] = float(np.percentile(np.hstack([d1, d2]), 95)); r["assd"] = (d1.sum() + d2.sum()) / (len(d1) + len(d2))
                     a, b = (d1 <= 2).mean(), (d2 <= 2).mean()
-                    bf1 = 2 * a * b / (a + b) if a + b else 0.0
-                kq.append((ten, assd, bf1))
-        pd.DataFrame(kq, columns=["image", "assd", "bf1"]).to_csv(f, index=False)
+                    r["bf1"] = 2 * a * b / (a + b) if a + b else 0.0
+                for c, k in ((1, "lanh"), (2, "ac")):
+                    r[f"gt_{k}"], r[f"pred_{k}"], r[f"giao_{k}"] = int((y == c).sum()), int((m == c).sum()), int(((y == c) & (m == c)).sum())
+                r["ket_luan"] = ("bo_sot" if r["pred_px"] == 0 else "sai_vi_tri" if r["giao_px"] == 0
+                                 else "dung_loai" if r["pred_class"] == r["gt_class"] else "nham_loai")
+                kq.append(r)
+        pd.DataFrame(kq).to_csv(f, index=False)
     return pd.read_csv(f).set_index("image")
 
 CH, D = {}, {}
 for f in sorted(glob.glob(f"{goc}/runs/*/XONG")):
     d = os.path.dirname(f); c = json.load(open(f"{d}/cau_hinh.json"))
     CH[c["ten"], c["seed"]] = c
-    D[c["ten"], c["seed"]] = pd.read_csv(f"{d}/test_per_image.csv").set_index("image").join(hinh_hoc(d))
+    D[c["ten"], c["seed"]] = cham(d)
 if not D:
     sys.exit("Chưa có run nào xong.")
 ten_co = [t for t in THU_TU if any(k[0] == t for k in D)]
@@ -92,7 +113,7 @@ b1tb = b1.groupby("mo_hinh")[so].agg(["mean", "std"]).reindex(ten_co)
 b1tb.columns = ["_".join(c) for c in b1tb.columns]
 b1tb.insert(0, "so_seed", b1.groupby("mo_hinh").size().reindex(ten_co)); b1tb = b1tb.reset_index()
 
-# Bảng chính của bài báo: cùng cột với bảng RGF, trung bình ± độ lệch chuẩn giữa các seed
+# Bảng 1 của bài báo: trung bình ± độ lệch chuẩn giữa các seed
 COT_BB = [("Dice B", "dice_lanh", 3), ("Dice M", "dice_ac", 3), ("Dice mac.", "dice_macro", 3), ("F1", "f1", 3), ("Prec.", "precision", 3),
           ("Rec.", "recall", 3), ("IoU", "iou", 3), ("BF1", "bf1", 3), ("HD95", "hd95_trung_vi", 1), ("ASSD", "assd", 1), ("Miss (%)", "bo_sot_%", 1)]
 bb = []
@@ -103,8 +124,8 @@ for t in ten_co:
     r["Par. (M)"] = f"{x.trieu_tham_so.iloc[0]:.2f}"; bb.append(r)
 bb = pd.DataFrame(bb)
 
-# Bảng 2: kiểm định theo cặp trên cùng ảnh test. Chỉ so các seed mà cả hai mô hình đều có
-rng = np.random.default_rng(0); idx = rng.integers(0, len(anh), (2000, len(anh)))
+# Bảng 2 của bài báo: kiểm định theo cặp trên cùng ảnh test, Dice từng ảnh lấy trung bình các seed. Bootstrap 5.000 lần theo ảnh
+rng = np.random.default_rng(0); idx = rng.integers(0, len(anh), (5000, len(anh)))
 COT = ["giao_lanh", "gt_lanh", "pred_lanh", "giao_ac", "gt_ac", "pred_ac"]
 
 def holm(p):
@@ -113,40 +134,44 @@ def holm(p):
         m = max(m, p[j] * (len(p) - r)); q[j] = min(m, 1)
     return q
 
-def so_sanh(a, b):
-    """a trừ b."""
-    ss = sorted({s for n, s in D if n == a} & {s for n, s in D if n == b})
-    if not ss: return None
-    da = np.mean([D[a, s].dice_u.values for s in ss], 0); db = np.mean([D[b, s].dice_u.values for s in ss], 0)
-    hieu = da - db
-    p = stats.wilcoxon(hieu).pvalue if np.any(hieu != 0) else 1.0
-    bs = hieu[idx].mean(1)
-    def mac(n):
-        kq = []
-        for s in ss:
-            v = D[n, s][COT].values.astype(float); t = v[idx].sum(1)
-            kq.append((2 * t[:, 0] / np.maximum(t[:, 1] + t[:, 2], 1) + 2 * t[:, 3] / np.maximum(t[:, 4] + t[:, 5], 1)) / 2)
-        return np.mean(kq, 0)
-    bm = mac(a) - mac(b)
-    dm = np.mean([macro(D[a, s])[2] - macro(D[b, s])[2] for s in ss])
-    r = {"mo_hinh": a, "so_voi": b, "so_seed": len(ss), "chenh_dice_tung_anh": hieu.mean(),
-         "ci95_duoi": np.percentile(bs, 2.5), "ci95_tren": np.percentile(bs, 97.5), "p_wilcoxon": p,
-         "chenh_dice_macro": dm, "macro_ci95_duoi": np.percentile(bm, 2.5), "macro_ci95_tren": np.percentile(bm, 97.5)}
-    s = ss[0]; ma, mb = D[a, s].pred_px.values == 0, D[b, s].pred_px.values == 0
-    n10, n01 = int((ma & ~mb).sum()), int((~ma & mb).sum())
-    r.update({"seed_mcnemar": s, "chi_a_bo_sot": n10, "chi_b_bo_sot": n01,
-              "p_mcnemar": stats.binomtest(n10, n10 + n01).pvalue if n10 + n01 else 1.0})
-    return r
+def seed_co(n):
+    return sorted(s for t, s in D if t == n)
 
-def bang_ss(cap):
-    k = [r for r in (so_sanh(*c) for c in cap) if r]
-    k = pd.DataFrame(k)
+def mac_bs(n, s):
+    """Dice macro của một run trên từng lần bootstrap."""
+    t = D[n, s][COT].values.astype(float)[idx].sum(1)
+    return (2 * t[:, 0] / np.maximum(t[:, 1] + t[:, 2], 1) + 2 * t[:, 3] / np.maximum(t[:, 4] + t[:, 5], 1)) / 2
+
+def so_sanh(a, b, bo_seed_b=None):
+    """a trừ b. Mặc định chỉ dùng seed mà cả hai đều có; bo_seed_b: bỏ một seed của b, a vẫn đủ seed."""
+    sa = sb = sorted(set(seed_co(a)) & set(seed_co(b)))
+    if bo_seed_b is not None:
+        sb = [s for s in sb if s != bo_seed_b]
+    if not sa or not sb: return None
+    hieu = np.mean([D[a, s].dice_u.values for s in sa], 0) - np.mean([D[b, s].dice_u.values for s in sb], 0)
+    bs = hieu[idx].mean(1)
+    bm = np.mean([mac_bs(a, s) for s in sa], 0) - np.mean([mac_bs(b, s) for s in sb], 0)
+    ma, mb = [macro(D[a, s])[2] for s in sa], [macro(D[b, s])[2] for s in sb]
+    return {"mo_hinh": a, "so_voi": b, "seed_mo_hinh": " ".join(map(str, sa)), "seed_so_voi": " ".join(map(str, sb)),
+            "chenh_dice_tung_anh": hieu.mean(), "ci95_duoi": np.percentile(bs, 2.5), "ci95_tren": np.percentile(bs, 97.5),
+            "p_wilcoxon": stats.wilcoxon(hieu).pvalue if np.any(hieu != 0) else 1.0,
+            "chenh_dice_macro": np.mean(ma) - np.mean(mb), "macro_ci95_duoi": np.percentile(bm, 2.5), "macro_ci95_tren": np.percentile(bm, 97.5),
+            "p_welch_giua_seed": stats.ttest_ind(ma, mb, equal_var=False).pvalue if min(len(ma), len(mb)) > 1 else np.nan}
+
+def bang_ss(cap, **kw):
+    k = pd.DataFrame([r for r in (so_sanh(*c, **kw) for c in cap) if r])
     if len(k):
-        k["p_holm_wilcoxon"] = holm(k.p_wilcoxon); k["p_holm_mcnemar"] = holm(k.p_mcnemar)
+        k.insert(list(k.columns).index("p_wilcoxon") + 1, "p_holm", holm(k.p_wilcoxon))
     return k
 
-b2 = bang_ss([(t, "khong_attention") for t in ten_co if t != "khong_attention"])
-b2b = bang_ss([(f"{t}_bottleneck", f"{t}_skip") for t in ("nala", "loglinear", "multipole")])
+MOC = "khong_attention"
+cap = [(t, MOC) for t in ten_co if t != MOC] if MOC in ten_co else []
+b2 = bang_ss(cap)
+# Độ bền: bỏ lần chạy U-Net có Dice macro thấp nhất (seed 42 trong bài báo)
+b2c = pd.DataFrame()
+if cap and len(seed_co(MOC)) > 1:
+    b2c = bang_ss(cap, bo_seed_b=min(seed_co(MOC), key=lambda s: macro(D[MOC, s])[2]))
+b2b = bang_ss([(f"{t}_skip", f"{t}_bottleneck") for t in ("nala", "loglinear", "multipole")])
 
 # Bảng 3: theo kích thước u (chia 3 nhóm bằng nhau) và loại u
 g = next(iter(D.values()))
@@ -162,8 +187,19 @@ for t in ten_co:
                    "ti_le_bo_sot": float((y.pred_px == 0).mean())})
 b3 = pd.DataFrame(b3)
 
+# Bảng 4: có khoanh trúng u không, và gán đúng loại lành / ác không (loại chiếm nhiều điểm ảnh hơn trong vùng dự đoán)
+b4 = []
+for t in ten_co:
+    x = pd.concat([v for (n, s), v in D.items() if n == t])
+    for c, k in ((1, "lanh"), (2, "ac")):
+        y = x[x.gt_class == c].ket_luan; trung = y.isin(["dung_loai", "nham_loai"]).sum()
+        b4.append({"mo_hinh": t, "loai_that": k, **{f"{q}_%": 100 * (y == q).mean() for q in ("dung_loai", "nham_loai", "sai_vi_tri", "bo_sot")},
+                   "nham_loai_khi_khoanh_trung_%": 100 * (y == "nham_loai").sum() / max(trung, 1)})
+b4 = pd.DataFrame(b4)
+
 bang = {"0_bang_bai_bao": bb, "1_ket_qua_tung_run": b1, "1b_trung_binh_seed": b1tb, "2_so_voi_khong_attention": b2,
-        "2b_bottleneck_so_voi_skip": b2b, "3_theo_nhom": b3}
+        "2b_skip_so_voi_bottleneck": b2b, "2c_bo_seed_thap_nhat": b2c, "3_theo_nhom": b3, "4_loai_u": b4}
+for f in glob.glob(f"{ra}/2b_bottleneck_so_voi_skip.csv"): os.remove(f)      # tên bảng của bản cũ
 with pd.ExcelWriter(f"{ra}/so_lieu_bai_bao.xlsx") as w:
     for k, v in bang.items():
         v.to_excel(w, sheet_name=k, index=False)
